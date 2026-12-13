@@ -56,6 +56,7 @@ body.ready main,body.ready .foot{display:none}
 </style>
 <section class="intro wrap" id="intro">
   <h2>40 questions · 45 minutes · 32 bonnes réponses pour réussir</h2>
+  <p>Les questions ratées lors des examens précédents reviennent automatiquement (badge « À revoir ») jusqu'à ce que vous y répondiez correctement.</p>
   <p>Répondez à toutes les questions, puis cliquez sur « Terminer l'examen ». La correction s'affiche seulement à la fin, avec la bonne réponse et l'explication pour chaque question.</p>
   <div class="stats" id="stats"></div>
   <div id="startBox">
@@ -76,6 +77,7 @@ body.ready main,body.ready .foot{display:none}
 .qh{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px}
 .num{font-weight:800;color:var(--blue)}
 .theme{font-size:13px;color:var(--mute)}
+.rev{font-size:12px;font-weight:700;color:var(--panel);background:var(--red);border-radius:999px;padding:1px 10px}
 .q h3{font-size:18px;line-height:1.35;margin:4px 0 12px}
 .opt{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin:0 0 8px;cursor:pointer}
 .opt:hover{border-color:var(--blue)}
@@ -111,7 +113,7 @@ body.ready main,body.ready .foot{display:none}
 .score .big{font-size:56px;font-weight:800;line-height:1;grid-row:span 2}
 .score.pass .big{color:var(--ok)}.score.fail .big{color:var(--ko)}
 .score h2{margin:0;font-size:24px}
-.score p{margin:0;color:var(--mute)}
+.score p{margin:0;color:var(--mute)}.score p+p{grid-column:2}
 .filters{display:flex;gap:8px;flex-wrap:wrap;grid-column:1/-1;margin-top:8px}
 .filters button[aria-pressed=true]{background:var(--blue);color:var(--panel)}
 .src{color:var(--mute);font-size:13px;padding:20px 0 90px}
@@ -145,25 +147,29 @@ const store = {
 let exam = [], answers = [], finished = false, endAt = 0, tick = null, filter = 'all';
 
 function pickQuestions() {
-  // priorité aux questions pas encore vues, pour parcourir toute la banque
+  // 1) les questions ratées aux examens précédents reviennent en priorité
+  const wrong = store.get('civ_wrong', []).filter(i => i >= 0 && i < BANK.length);
+  let picked = shuffle(wrong).slice(0, N);
+  // 2) puis des questions pas encore vues, pour parcourir toute la banque
   let seen = store.get('civ_seen', []);
-  let fresh = BANK.map((_, i) => i).filter(i => !seen.includes(i));
-  let picked = shuffle(fresh).slice(0, N);
+  let fresh = BANK.map((_, i) => i).filter(i => !seen.includes(i) && !picked.includes(i));
+  picked = picked.concat(shuffle(fresh).slice(0, N - picked.length));
   if (picked.length < N) {
     seen = [];
     const rest = shuffle(BANK.map((_, i) => i).filter(i => !picked.includes(i)));
     picked = picked.concat(rest.slice(0, N - picked.length));
   }
-  store.set('civ_seen', seen.concat(picked));
+  store.set('civ_seen', [...new Set(seen.concat(picked))]);
   return shuffle(picked);
 }
 
 function newExam() {
+  const wrongNow = store.get('civ_wrong', []);
   exam = pickQuestions().map(id => {
     const b = BANK[id];
     const correct = b.c[Math.floor(Math.random()*b.c.length)];
     const opts = shuffle([{t: correct, ok: true}, ...b.w.map(t => ({t, ok: false}))]);
-    return {id, opts, correct};
+    return {id, opts, correct, review: wrongNow.includes(id)};
   });
   answers = new Array(N).fill(-1);
   finished = false; filter = 'all';
@@ -215,7 +221,7 @@ function render() {
         </div>`;
     }
     return `<fieldset class="q ${cls}" id="q-${i+1}" style="margin-inline:0">
-      <div class="qh"><span class="num">Question ${i+1}</span><span class="theme">${esc(b.t)}</span></div>
+      <div class="qh"><span class="num">Question ${i+1}</span><span class="theme">${esc(b.t)}</span>${q.review ? '<span class="rev">À revoir</span>' : ''}</div>
       <h3>${esc(b.q)}</h3>${opts}${fb}</fieldset>`;
   }).join('');
   renderGrid();
@@ -252,11 +258,17 @@ function finish(timeout) {
   $('#endBtn').hidden = true;
   $('#confirm').classList.remove('show');
   const s = score(), pass = s >= PASS;
+  // mémoriser les erreurs (et sans réponse) ; retirer celles réussies
+  let wrong = new Set(store.get('civ_wrong', []));
+  exam.forEach((q, i) => { if (answers[i] >= 0 && q.opts[answers[i]].ok) wrong.delete(q.id); else wrong.add(q.id); });
+  store.set('civ_wrong', [...wrong]);
+  const fixed = exam.filter((q, i) => q.review && answers[i] >= 0 && q.opts[answers[i]].ok).length;
   const hist = store.get('civ_hist', []); hist.push(s); store.set('civ_hist', hist.slice(-50));
   $('#result').innerHTML = `<div class="score ${pass ? 'pass' : 'fail'}">
     <div class="big">${s}/${N}</div>
     <h2>${pass ? 'Réussi ! Vous avez au moins 32 bonnes réponses.' : `Pas encore : il manque ${PASS - s} bonne${PASS - s > 1 ? 's' : ''} réponse${PASS - s > 1 ? 's' : ''}.`}</h2>
     <p>${timeout ? 'Temps écoulé : l\'examen a été terminé automatiquement. ' : ''}Temps utilisé : ${fmt(used)} · ${N - s} erreur${N - s > 1 ? 's' : ''} ou sans réponse. Lisez bien les explications ci-dessous.</p>
+    <p>${N - s ? `Vos ${N - s} erreur${N - s > 1 ? 's' : ''} ser${N - s > 1 ? 'ont' : 'a'} reposée${N - s > 1 ? 's' : ''} au prochain examen. ` : ''}${fixed ? `${fixed} question${fixed > 1 ? 's' : ''} « À revoir » réussie${fixed > 1 ? 's' : ''} : retirée${fixed > 1 ? 's' : ''} de la liste.` : ''}</p>
     <div class="filters">
       <button type="button" class="ghost" data-f="all" aria-pressed="true">Toutes les questions</button>
       <button type="button" class="ghost" data-f="ko" aria-pressed="false">Seulement mes erreurs</button>
@@ -272,6 +284,7 @@ function renderStats() {
   const best = hist.length ? Math.max(...hist) : null;
   $('#stats').innerHTML = `<span>Banque : <b>${BANK.length}</b> questions</span>
     <span>Questions vues dans ce cycle : <b>${Math.min(seen, BANK.length)}</b> / ${BANK.length}</span>
+    <span>Questions à revoir : <b>${store.get('civ_wrong', []).length}</b></span>
     ${hist.length ? `<span>Examens terminés : <b>${hist.length}</b> · meilleur score : <b>${best}/${N}</b></span>` : ''}`;
 }
 
